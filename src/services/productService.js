@@ -217,3 +217,191 @@ export async function archiveProduct(productId) {
     updatedAt: serverTimestamp(),
   })
 }
+
+/*
+ * ==========================================
+ * VALIDATE CART FOR CHECKOUT
+ * ==========================================
+ *
+ * The cart is stored in the customer's browser.
+ *
+ * Therefore we MUST NOT trust:
+ *
+ * - the cart price
+ * - the product title
+ * - whether the product is still active
+ *
+ * Before checkout, we retrieve the current
+ * active products from Firestore.
+ *
+ * This gives us the current product information.
+ *
+ * IMPORTANT:
+ * This is still client-side validation.
+ * The eventual payment/order backend must
+ * perform its own validation as well.
+ */
+
+export async function validateCartForCheckout(cart) {
+
+  // If there is nothing in the cart,
+  // there is nothing to validate.
+  if (!Array.isArray(cart) || cart.length === 0) {
+    return {
+      valid: false,
+      items: [],
+      unavailable: [],
+      total: 0,
+    }
+  }
+
+
+  /*
+   * Get the CURRENT active products from Firestore.
+   *
+   * We deliberately do not use the prices stored
+   * inside localStorage.
+   */
+  const activeProducts = await getActiveProducts()
+
+
+  /*
+   * Create a quick lookup table:
+   *
+   * product ID → current Firestore product
+   *
+   * Example:
+   *
+   * {
+   *   "3D-001": { ... },
+   *   "2D-001": { ... }
+   * }
+   */
+  const productMap = new Map(
+    activeProducts.map((product) => [
+      product.id,
+      product,
+    ])
+  )
+
+
+  const unavailable = []
+  const items = []
+
+
+  /*
+   * Check every item currently in the cart.
+   */
+  for (const cartItem of cart) {
+
+    /*
+     * Find the current Firestore version
+     * of this product.
+     */
+    const currentProduct =
+      productMap.get(cartItem.productId)
+
+
+    /*
+     * If it isn't in the active-product list,
+     * then it is no longer available for checkout.
+     *
+     * This catches:
+     *
+     * - deleted products
+     * - inactive products
+     * - archived products
+     */
+    if (!currentProduct) {
+
+      unavailable.push({
+        productId: cartItem.productId,
+        title: cartItem.title,
+      })
+
+      continue
+    }
+
+
+    /*
+     * IMPORTANT:
+     *
+     * We use the CURRENT Firestore price.
+     *
+     * NOT:
+     *
+     * cartItem.price
+     *
+     * because cartItem.price came from
+     * the customer's browser.
+     */
+    const currentPrice =
+      Number(currentProduct.price || 0)
+
+
+    const quantity =
+      Math.max(
+        1,
+        Math.floor(
+          Number(cartItem.quantity || 1)
+        )
+      )
+
+
+    /*
+     * Build a clean checkout item.
+     *
+     * Notice that the title, image, price,
+     * type and category now come from Firestore.
+     */
+    items.push({
+      productId: currentProduct.id,
+
+      title: currentProduct.title,
+
+      type: currentProduct.type,
+
+      category: currentProduct.category,
+
+      price: currentPrice,
+
+      thumbnailUrl:
+        currentProduct.thumbnailUrl ||
+        currentProduct.image ||
+        '',
+
+      quantity,
+
+      lineTotal:
+        currentPrice * quantity,
+    })
+  }
+
+
+  /*
+   * Calculate the checkout total using
+   * CURRENT FIRESTORE PRICES.
+   */
+  const total = items.reduce(
+    (sum, item) =>
+      sum + item.lineTotal,
+    0
+  )
+
+
+  /*
+   * Checkout is only considered valid if
+   * every cart item is still available.
+   */
+  return {
+    valid:
+      unavailable.length === 0 &&
+      items.length > 0,
+
+    items,
+
+    unavailable,
+
+    total,
+  }
+}
